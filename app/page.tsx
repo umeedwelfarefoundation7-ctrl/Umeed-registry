@@ -44,6 +44,7 @@ import PatientDetails from "@/components/modules/patients/PatientDetails";
 import TreatmentForm from "@/components/modules/treatments/TreatmentForm";
 import TreatmentTable from "@/components/modules/treatments/TreatmentTable";
 import SettingsModule from "@/components/modules/settings/SettingsModule";
+import FinanceModule from "@/components/modules/finance/FinanceModule";
 
 const SETTINGS_VIEWS = [
   "settings",
@@ -474,6 +475,9 @@ export default function AppHome() {
           />
         </div>
       )}
+
+      {/* 5b. FINANCE & ACCOUNTING MANAGEMENT */}
+      {activeView === "finance" && <FinanceModule />}
 
       {/* 6. SETTINGS & ADMINISTRATION */}
       {SETTINGS_VIEWS.includes(activeView) && (

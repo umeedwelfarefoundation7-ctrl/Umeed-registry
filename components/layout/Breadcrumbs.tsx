@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   UserCog,
   ChevronRight,
+  Coins,
 } from "lucide-react";
 import { useNav, AppView } from "@/context/providers";
 
@@ -47,6 +48,7 @@ const ICONS = {
   typography: <Palette size={ICON_SIZE} />,
   roles: <UserCog size={ICON_SIZE} />,
   security: <ShieldCheck size={ICON_SIZE} />,
+  finance: <Coins size={ICON_SIZE} />,
 };
 
 // ─── Crumb factory ─────────────────────────────────────────────────────────────
@@ -73,6 +75,8 @@ function buildCrumbs(activeView: AppView, patientName?: string, patientRegNo?: s
       ];
     case "treatments":
       return [home, { label: "Treatments Log", icon: ICONS.treatments, active: true }];
+    case "finance":
+      return [home, { label: "Finance & Accounts", icon: ICONS.finance, active: true }];
     case "settings":
       return [home, { ...settings, active: true }];
     case "import":

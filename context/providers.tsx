@@ -49,6 +49,7 @@ export type AppView =
   | "patients_edit"
   | "patient_details"
   | "treatments"
+  | "finance"
   | "injections"
   | "import"
   | "export"
@@ -65,6 +66,7 @@ export const VALID_VIEWS: AppView[] = [
   "patients_edit",
   "patient_details",
   "treatments",
+  "finance",
   "injections",
   "import",
   "export",

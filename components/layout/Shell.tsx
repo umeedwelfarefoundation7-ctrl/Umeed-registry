@@ -23,6 +23,7 @@ import {
   PaletteIcon,
   UserCog,
   KeyRound,
+  Coins,
 } from "lucide-react";
 import { Badge, useToast, btnCls, btnSecondary } from "@/components/ui";
 import { useTheme, useTypography, useNav, AppView } from "@/context/providers";
@@ -56,6 +57,7 @@ const PRIMARY_NAV: NavItem[] = [
   },
   { id: "patients_new", label: "Register", icon: <UserPlus size={15} /> },
   { id: "treatments", label: "Treatments", icon: <Syringe size={15} /> },
+  { id: "finance", label: "Finance & Accounts", icon: <Coins size={15} /> },
   {
     id: "settings",
     label: "Settings",
