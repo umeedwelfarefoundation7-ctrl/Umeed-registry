@@ -10,6 +10,7 @@ import {
   formatPKR,
 } from "@/lib/financeService";
 import { useAuth } from "@/context/auth";
+import PaginationBar from "./ui/PaginationBar";
 import { Landmark, ArrowRightLeft, RefreshCw, ExternalLink } from "lucide-react";
 
 interface BankManagementModuleProps {
@@ -31,6 +32,8 @@ export default function BankManagementModule({
   const [loading, setLoading] = useState(true);
   const [showTransferModal, setShowTransferModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [page, setPage] = useState(1);
+  const pageSize = 15;
 
   // Simple transfer form
   const [fromAccId, setFromAccId] = useState("");
@@ -83,9 +86,18 @@ export default function BankManagementModule({
       .slice(0, 10);
     const toDate = new Date().toISOString().slice(0, 10);
     calculateGeneralLedger(selectedBankId, null, fromDate, toDate)
-      .then(setLedger)
+      .then((res) => {
+        setLedger(res);
+        setPage(1);
+      })
       .catch(() => {});
   }, [selectedBankId, accounts]);
+
+  const paginatedEntries = useMemo(() => {
+    const entries = ledger?.entries || [];
+    const start = (page - 1) * pageSize;
+    return entries.slice(start, start + pageSize);
+  }, [ledger, page]);
 
   const handleOpenTransfer = () => {
     const bank = liquidAccounts.find((a) => a.account_code.startsWith("1003")) || liquidAccounts[0];
@@ -272,7 +284,7 @@ export default function BankManagementModule({
                   </td>
                 </tr>
               ) : (
-                ledger.entries.map((e) => (
+                paginatedEntries.map((e) => (
                   <tr key={e.line_id} className="hover:bg-white/20 dark:hover:bg-[#38163f]/20">
                     <td className="py-2 px-3 font-mono">{e.transaction_date}</td>
                     <td className="py-2 px-3 font-mono font-bold text-[#3A0F34] dark:text-[#f6f1f7]">
@@ -294,6 +306,12 @@ export default function BankManagementModule({
             </tbody>
           </table>
         </div>
+        <PaginationBar
+          page={page}
+          pageSize={pageSize}
+          totalItems={ledger?.entries.length || 0}
+          onPageChange={setPage}
+        />
       </div>
 
       {/* Bank / Cash Transfer Modal */}

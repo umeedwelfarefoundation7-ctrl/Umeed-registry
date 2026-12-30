@@ -28,6 +28,7 @@ import {
 } from "@/lib/financeService";
 import { generateLedgerPDF, openPDFInNewTab } from "@/lib/pdfGenerator";
 import { useAuth } from "@/context/auth";
+import PaginationBar from "./ui/PaginationBar";
 import {
   Wallet,
   ArrowDownLeft,
@@ -72,6 +73,8 @@ export default function PettyCashModule({
   const [ledgerData, setLedgerData] = useState<LedgerReportData | null>(null);
   const [loading, setLoading] = useState(true);
   const [processing, setProcessing] = useState(false);
+  const [page, setPage] = useState(1);
+  const pageSize = 15;
 
   // Modals
   const [showContraModal, setShowContraModal] = useState(isOpenContraModal);
@@ -132,6 +135,16 @@ export default function PettyCashModule({
   useEffect(() => {
     loadData();
   }, []);
+
+  const paginatedEntries = useMemo(() => {
+    const entries = ledgerData?.entries || [];
+    const start = (page - 1) * pageSize;
+    return entries.slice(start, start + pageSize);
+  }, [ledgerData, page]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [ledgerData]);
 
   // Handle Contra Transfer (Bank to Petty Cash)
   const handleContraSubmit = async (e: React.FormEvent) => {
@@ -413,7 +426,7 @@ export default function PettyCashModule({
                   </td>
                 </tr>
               ) : (
-                ledgerData?.entries.map((e) => (
+                paginatedEntries.map((e) => (
                   <tr key={e.line_id} className="hover:bg-black/5 dark:hover:bg-white/5 transition-colors">
                     <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300 font-mono">
                       {e.transaction_date}
@@ -460,6 +473,12 @@ export default function PettyCashModule({
             </tbody>
           </table>
         </div>
+        <PaginationBar
+          page={page}
+          pageSize={pageSize}
+          totalItems={ledgerData?.entries.length || 0}
+          onPageChange={setPage}
+        />
       </div>
 
       {/* ─── Contra Transfer Modal (Bank -> Petty Cash) ─── */}

@@ -7,7 +7,10 @@ interface StatusBadgeProps {
   size?: "sm" | "md";
 }
 
-export default function VoucherStatusBadge({ status, size = "sm" }: StatusBadgeProps) {
+const VoucherStatusBadge = React.memo(function VoucherStatusBadge({
+  status,
+  size = "sm",
+}: StatusBadgeProps) {
   const norm = status.toLowerCase();
 
   let colorCls = "bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300";
@@ -34,5 +37,7 @@ export default function VoucherStatusBadge({ status, size = "sm" }: StatusBadgeP
       {text}
     </span>
   );
-}
+});
+
+export default VoucherStatusBadge;
 

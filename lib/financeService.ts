@@ -1955,6 +1955,24 @@ export async function calculateGeneralLedger(
 
   const targetAccount = accounts.find((a) => a.id === accountId);
   const targetFund = funds.find((f) => f.id === fundId);
+  const accMap = new Map(accounts.map((a) => [a.id, a]));
+  const fundMap = new Map(funds.map((f) => [f.id, f]));
+
+  // Include child accounts if a parent header account (e.g. 1000 - Assets) is selected
+  let matchingAccountIds: Set<number> | null = null;
+  if (accountId && targetAccount) {
+    matchingAccountIds = new Set<number>([accountId]);
+    let added = true;
+    while (added) {
+      added = false;
+      accounts.forEach((a) => {
+        if (a.parent_id && matchingAccountIds!.has(a.parent_id) && !matchingAccountIds!.has(a.id)) {
+          matchingAccountIds!.add(a.id);
+          added = true;
+        }
+      });
+    }
+  }
 
   // Normal balance:
   // Asset & Expense -> Normal Balance is Debit (Debit - Credit)
@@ -1975,7 +1993,7 @@ export async function calculateGeneralLedger(
     const txDate = l.finance_vouchers?.transaction_date || l.created_at?.slice(0, 10);
     if (!txDate || txDate >= dateFrom) return;
 
-    if (accountId && l.account_id !== accountId) return;
+    if (matchingAccountIds && !matchingAccountIds.has(l.account_id)) return;
     if (fundId && l.fund_id !== fundId) return;
 
     const d = Number(l.debit || 0);
@@ -1988,7 +2006,7 @@ export async function calculateGeneralLedger(
     const txDate = l.finance_vouchers?.transaction_date || l.created_at?.slice(0, 10);
     if (!txDate) return false;
     if (txDate < dateFrom || txDate > dateTo) return false;
-    if (accountId && l.account_id !== accountId) return false;
+    if (matchingAccountIds && !matchingAccountIds.has(l.account_id)) return false;
     if (fundId && l.fund_id !== fundId) return false;
     return true;
   });
@@ -2012,8 +2030,8 @@ export async function calculateGeneralLedger(
 
     runningBalance += isDebitNormal ? d - c : c - d;
 
-    const acc = accounts.find((a) => a.id === l.account_id);
-    const fnd = funds.find((f) => f.id === l.fund_id);
+    const acc = accMap.get(l.account_id);
+    const fnd = l.fund_id ? fundMap.get(l.fund_id) : undefined;
 
     return {
       line_id: l.id || 0,

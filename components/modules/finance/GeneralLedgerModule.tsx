@@ -83,7 +83,7 @@ export default function GeneralLedgerModule({
 
   // Filters
   const [selectedAccountId, setSelectedAccountId] = useState<string>(
-    initialAccountId ? String(initialAccountId) : ""
+    initialAccountId ? String(initialAccountId) : "all"
   );
   const [selectedFundId, setSelectedFundId] = useState<string>(
     initialFundId ? String(initialFundId) : "all"
@@ -99,6 +99,15 @@ export default function GeneralLedgerModule({
   // Ledger Output
   const [ledgerData, setLedgerData] = useState<LedgerReportData | null>(null);
 
+  // Sync drilldown props from Funds / Bank Accounts
+  useEffect(() => {
+    setSelectedAccountId(initialAccountId ? String(initialAccountId) : "all");
+  }, [initialAccountId]);
+
+  useEffect(() => {
+    setSelectedFundId(initialFundId ? String(initialFundId) : "all");
+  }, [initialFundId]);
+
   const loadData = async () => {
     setLoading(true);
     try {
@@ -106,10 +115,8 @@ export default function GeneralLedgerModule({
       setAccounts(accs);
       setFunds(fnds);
 
-      const accId = selectedAccountId ? Number(selectedAccountId) : accs[0] ? accs[0].id : null;
-      if (!selectedAccountId && accs[0]) {
-        setSelectedAccountId(String(accs[0].id));
-      }
+      const accId =
+        selectedAccountId && selectedAccountId !== "all" ? Number(selectedAccountId) : null;
 
       const l = await calculateGeneralLedger(
         accId,
@@ -401,6 +408,7 @@ export default function GeneralLedgerModule({
               onChange={(e) => setSelectedAccountId(e.target.value)}
               className="neu-inset px-3 py-2 text-xs font-semibold text-[#3A0F34] dark:text-[#f6f1f7] rounded-xl focus:outline-none focus:ring-1 focus:ring-[#EAAA00]"
             >
+              <option value="all">All Accounts Combined (Full Ledger)</option>
               {accounts.map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.account_code} - {a.account_name} ({a.account_type.toUpperCase()})
@@ -446,6 +454,20 @@ export default function GeneralLedgerModule({
               className="neu-inset px-2.5 py-1.5 text-xs text-[#3A0F34] dark:text-[#f6f1f7] rounded-xl focus:outline-none focus:ring-1 focus:ring-[#EAAA00]"
             />
           </div>
+
+          {(selectedAccountId !== "all" || selectedFundId !== "all" || search !== "") && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedAccountId("all");
+                setSelectedFundId("all");
+                setSearch("");
+              }}
+              className="px-2.5 py-1.5 rounded-xl neu-btn text-[11px] font-semibold text-[#EAAA00] cursor-pointer"
+            >
+              Show All Ledger
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -588,6 +610,7 @@ export default function GeneralLedgerModule({
                 <th className="py-2.5 px-3 font-semibold">Date</th>
                 <th className="py-2.5 px-3 font-semibold">Voucher #</th>
                 <th className="py-2.5 px-3 font-semibold">Type</th>
+                <th className="py-2.5 px-3 font-semibold">Account</th>
                 <th className="py-2.5 px-3 font-semibold">Description / Particulars</th>
                 <th className="py-2.5 px-3 font-semibold">Fund Allocation</th>
                 <th className="py-2.5 px-3 font-semibold text-right text-emerald-600">Debit (PKR)</th>
@@ -599,8 +622,8 @@ export default function GeneralLedgerModule({
             <tbody className="divide-y divide-white/20 dark:divide-white/5">
               {filteredEntries.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-8 text-center text-slate-500 text-xs">
-                    No posted ledger transactions found for this period and account selection.
+                  <td colSpan={10} className="py-8 text-center text-slate-500 text-xs">
+                    No posted ledger transactions found for this period and filter selection.
                   </td>
                 </tr>
               ) : (
@@ -616,6 +639,9 @@ export default function GeneralLedgerModule({
                       <span className="text-[10px] px-1.5 py-0.5 rounded font-bold uppercase bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
                         {e.voucher_type}
                       </span>
+                    </td>
+                    <td className="py-3 px-3 text-[11px] font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                      {e.account_code ? `${e.account_code} - ${e.account_name}` : e.account_name}
                     </td>
                     <td className="py-3 px-3 text-[#3A0F34] dark:text-[#f6f1f7]">
                       {e.description}

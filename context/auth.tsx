@@ -59,7 +59,39 @@ export interface AuthContextType {
 }
 
 const ACTIVE_SESSION_STORAGE_KEY = "befal_auth_session";
+const SESSION_EXPIRY_STORAGE_KEY = "befal_auth_expires_at";
+const SESSION_DURATION_MS = 3 * 60 * 60 * 1000; // 3 hours session time limit
 const REGISTERED_USERS_STORAGE_KEY = "befal_registered_users";
+
+function persistSession(authUser: AuthUser): void {
+  localStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, JSON.stringify(authUser));
+  if (!localStorage.getItem(SESSION_EXPIRY_STORAGE_KEY)) {
+    localStorage.setItem(
+      SESSION_EXPIRY_STORAGE_KEY,
+      String(Date.now() + SESSION_DURATION_MS),
+    );
+  }
+}
+
+function resetSessionExpiry(authUser: AuthUser): void {
+  localStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, JSON.stringify(authUser));
+  localStorage.setItem(
+    SESSION_EXPIRY_STORAGE_KEY,
+    String(Date.now() + SESSION_DURATION_MS),
+  );
+}
+
+function clearStoredSession(): void {
+  localStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
+  localStorage.removeItem(SESSION_EXPIRY_STORAGE_KEY);
+}
+
+function isStoredSessionValid(): boolean {
+  const rawExp = localStorage.getItem(SESSION_EXPIRY_STORAGE_KEY);
+  if (!rawExp) return false;
+  const expiresAt = Number(rawExp);
+  return Number.isFinite(expiresAt) && Date.now() < expiresAt;
+}
 
 // Default authorized administrative accounts (in-memory / fallback)
 const INITIAL_UMEED_ADMIN = {
@@ -188,15 +220,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
 
     async function restoreSession() {
-      // 1. Check local session storage first
+      // 1. Check local session storage & 3-hour expiry first
       try {
         const localRaw = localStorage.getItem(ACTIVE_SESSION_STORAGE_KEY);
         if (localRaw) {
-          const storedUser: AuthUser = JSON.parse(localRaw);
-          if (!cancelled && storedUser && storedUser.email) {
-            setUser(storedUser);
-            setLoading(false);
-            return;
+          if (isStoredSessionValid()) {
+            const storedUser: AuthUser = JSON.parse(localRaw);
+            if (!cancelled && storedUser && storedUser.email) {
+              setUser(storedUser);
+              setLoading(false);
+              return;
+            }
+          } else {
+            // Session expired after 3 hours -> clear and require fresh login
+            clearStoredSession();
+            if (isSupabaseConfigured) {
+              supabase.auth.signOut().catch(() => {});
+            }
           }
         }
       } catch {
@@ -208,8 +248,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         try {
           const { data } = await supabase.auth.getSession();
           if (!cancelled && data.session) {
-            setSession(data.session);
-            setUser(mapSupabaseUser(data.session.user));
+            if (!localStorage.getItem(SESSION_EXPIRY_STORAGE_KEY) || isStoredSessionValid()) {
+              const mapped = mapSupabaseUser(data.session.user);
+              setSession(data.session);
+              setUser(mapped);
+              persistSession(mapped);
+            } else {
+              clearStoredSession();
+              await supabase.auth.signOut();
+            }
           }
         } catch {
           // Supabase session unavailable
@@ -224,16 +271,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Listen to Supabase auth events
     let subscription: { unsubscribe: () => void } | null = null;
     if (isSupabaseConfigured) {
-      const { data } = supabase.auth.onAuthStateChange((_event, sess) => {
+      const { data } = supabase.auth.onAuthStateChange((event, sess) => {
         if (cancelled) return;
-        if (sess) {
+        if (event === "SIGNED_OUT") {
+          clearStoredSession();
+          setUser(null);
+          setSession(null);
+        } else if (sess) {
           setSession(sess);
           const mapped = mapSupabaseUser(sess.user);
           setUser(mapped);
-          localStorage.setItem(
-            ACTIVE_SESSION_STORAGE_KEY,
-            JSON.stringify(mapped),
-          );
+          persistSession(mapped);
         }
         setLoading(false);
       });
@@ -295,10 +343,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             dbUser?.phone,
           );
           setUser(mapped);
-          localStorage.setItem(
-            ACTIVE_SESSION_STORAGE_KEY,
-            JSON.stringify(mapped),
-          );
+          resetSessionExpiry(mapped);
 
           // Log success & update last_login
           await recordLoginAttempt(normalizedEmail, true);
@@ -354,10 +399,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         phone: matched.phone || "",
       };
       setUser(authUser);
-      localStorage.setItem(
-        ACTIVE_SESSION_STORAGE_KEY,
-        JSON.stringify(authUser),
-      );
+      resetSessionExpiry(authUser);
 
       await recordLoginAttempt(normalizedEmail, true);
       await recordAuditLog({
@@ -626,7 +668,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   // ── Sign Out ────────────────────────────────────────────────────────────────
   const signOut = useCallback(async () => {
-    localStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
+    clearStoredSession();
     if (isSupabaseConfigured) {
       try {
         await supabase.auth.signOut();
@@ -637,6 +679,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
     setSession(null);
   }, []);
+
+  // Automatically sign out when the 3-hour session window expires
+  useEffect(() => {
+    if (!user) return;
+    const rawExp = localStorage.getItem(SESSION_EXPIRY_STORAGE_KEY);
+    const expiresAt = rawExp ? Number(rawExp) : Date.now() + SESSION_DURATION_MS;
+    const remaining = expiresAt - Date.now();
+    if (remaining <= 0) {
+      signOut();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signOut();
+    }, remaining);
+    return () => window.clearTimeout(timer);
+  }, [user, signOut]);
 
   return (
     <AuthContext.Provider

@@ -27,6 +27,24 @@ const THEME = {
 
 const PAGE_MARGIN = 14;
 const FOOTER_HEIGHT = 12;
+const STRIPE_HEIGHT = 7;
+
+// One spacing scale (mm) shared by every PDF so gaps stay identical.
+const SPACE = {
+  header: 4, // stripe -> header content, and header content -> divider
+  section: 6, // between divider, cards, tables and the footer line
+  card: 5, // inner padding of cards
+  row: 6, // baseline step between rows inside a card
+  signature: 18, // blank signing area above each signature line
+};
+
+const LOGO_SIZE = { regular: 30, compact: 26 };
+
+// First content position on continuation pages.
+const CONTINUATION_TOP = STRIPE_HEIGHT + SPACE.section;
+// Space kept free at the bottom of each page: footer plus one section gap.
+const BOTTOM_RESERVE = FOOTER_HEIGHT + SPACE.section;
+
 let cachedLogoBase64: string | null = null;
 let logoLoadPromise: Promise<string | null> | null = null;
 
@@ -54,7 +72,11 @@ const setFill = (doc: jsPDF, color: RGB) =>
 const setDraw = (doc: jsPDF, color: RGB) =>
   doc.setDrawColor(color[0], color[1], color[2]);
 
-function addTopStripe(doc: jsPDF, height = 7): void {
+// Text metrics in mm for a font size in pt.
+const lineHeight = (fontSize: number): number => fontSize * 0.3528 * 1.15;
+const capHeight = (fontSize: number): number => fontSize * 0.3528 * 0.72;
+
+function addTopStripe(doc: jsPDF, height = STRIPE_HEIGHT): void {
   const width = doc.internal.pageSize.getWidth();
   setFill(doc, THEME.plum);
   doc.rect(0, 0, width, height, "F");
@@ -65,7 +87,7 @@ function addLogo(
   logo: string | null,
   x: number,
   y: number,
-  size = 16,
+  size = LOGO_SIZE.regular,
 ): boolean {
   if (!logo) return false;
   try {
@@ -107,6 +129,52 @@ function addFooter(
   }
 }
 
+type HeaderLine = {
+  text: string;
+  fontSize: number;
+  fontStyle: "bold" | "normal";
+  color: RGB;
+};
+
+/** Draws stacked header text centred on `centerY`, or only measures it. */
+function layoutHeaderText(
+  doc: jsPDF,
+  items: HeaderLine[],
+  options: {
+    x: number;
+    width: number;
+    align: "left" | "right";
+    centerY?: number;
+  },
+): number {
+  const gap = 2.6;
+  const blocks = items.map((item) => {
+    doc.setFont("helvetica", item.fontStyle);
+    doc.setFontSize(item.fontSize);
+    const lines = doc.splitTextToSize(item.text, options.width) as string[];
+    const height =
+      capHeight(item.fontSize) + (lines.length - 1) * lineHeight(item.fontSize);
+    return { ...item, lines, height };
+  });
+  const total =
+    blocks.reduce((sum, block) => sum + block.height, 0) +
+    gap * (blocks.length - 1);
+
+  if (options.centerY !== undefined) {
+    let top = options.centerY - total / 2;
+    blocks.forEach((block) => {
+      doc.setFont("helvetica", block.fontStyle);
+      doc.setFontSize(block.fontSize);
+      setText(doc, block.color);
+      doc.text(block.lines, options.x, top + capHeight(block.fontSize), {
+        align: options.align,
+      });
+      top += block.height + gap;
+    });
+  }
+  return total;
+}
+
 function addOrganizationHeader(
   doc: jsPDF,
   logo: string | null,
@@ -122,89 +190,122 @@ function addOrganizationHeader(
   const left = PAGE_MARGIN;
   const right = pageWidth - PAGE_MARGIN;
   const compact = options.compact ?? false;
-  const logoSize = compact ? 13 : 16;
-  const logoAdded = addLogo(doc, logo, left, compact ? 10 : 11, logoSize);
-  const textLeft = logoAdded ? left + logoSize + 5 : left;
-  const headerRightWidth = compact ? 58 : 65;
-  const leftWidth = Math.max(45, right - textLeft - headerRightWidth - 5);
+  const logoSize = compact ? LOGO_SIZE.compact : LOGO_SIZE.regular;
+  const top = STRIPE_HEIGHT + SPACE.header;
+  const logoAdded = addLogo(doc, logo, left, top, logoSize);
+  const textLeft = logoAdded ? left + logoSize + SPACE.card : left;
+  const headerRightWidth = compact ? 44 : 65;
+  const leftWidth = right - textLeft - headerRightWidth - SPACE.card;
 
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(compact ? 10.5 : 13);
-  setText(doc, THEME.plum);
-  doc.text("UMEED WELFARE FOUNDATION", textLeft, compact ? 16 : 17, {
-    maxWidth: leftWidth,
-  });
+  const leftItems: HeaderLine[] = [
+    {
+      text: "UMEED WELFARE FOUNDATION",
+      fontSize: compact ? 10 : 13,
+      fontStyle: "bold",
+      color: THEME.plum,
+    },
+    {
+      text: options.subtitle ?? "Hemophilia Clinical & Welfare Registry",
+      fontSize: compact ? 6.5 : 7.5,
+      fontStyle: "normal",
+      color: THEME.slate,
+    },
+  ];
+  const detailSize = compact ? 6.8 : 7.5;
+  const rightItems: HeaderLine[] = [
+    {
+      text: options.title,
+      fontSize: compact ? 8 : 10,
+      fontStyle: "bold",
+      color: THEME.gold,
+    },
+    {
+      text: options.reference,
+      fontSize: detailSize,
+      fontStyle: "normal",
+      color: THEME.slate,
+    },
+    {
+      text: options.dateLine,
+      fontSize: detailSize,
+      fontStyle: "normal",
+      color: THEME.slate,
+    },
+  ];
+  const leftBox = { x: textLeft, width: leftWidth, align: "left" as const };
+  const rightBox = {
+    x: right,
+    width: headerRightWidth,
+    align: "right" as const,
+  };
 
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(compact ? 6.5 : 7.5);
-  setText(doc, THEME.slate);
-  doc.text(
-    options.subtitle ?? "Hemophilia Clinical & Welfare Registry",
-    textLeft,
-    compact ? 20 : 22,
-    { maxWidth: leftWidth },
+  // Logo and both text blocks share one vertical centre line.
+  const headerHeight = Math.max(
+    logoAdded ? logoSize : 0,
+    layoutHeaderText(doc, leftItems, leftBox),
+    layoutHeaderText(doc, rightItems, rightBox),
   );
+  const centerY = top + headerHeight / 2;
+  layoutHeaderText(doc, leftItems, { ...leftBox, centerY });
+  layoutHeaderText(doc, rightItems, { ...rightBox, centerY });
 
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(compact ? 8 : 10);
-  setText(doc, THEME.gold);
-  doc.text(options.title, right, compact ? 15 : 17, {
-    align: "right",
-    maxWidth: headerRightWidth,
-  });
-
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(compact ? 6.8 : 7.5);
-  setText(doc, THEME.slate);
-  doc.text(options.reference, right, compact ? 20 : 22, {
-    align: "right",
-    maxWidth: headerRightWidth,
-  });
-  doc.text(options.dateLine, right, compact ? 24 : 27, {
-    align: "right",
-    maxWidth: headerRightWidth,
-  });
-
-  const dividerY = compact ? 29 : 32;
+  const dividerY = top + headerHeight + SPACE.header;
   setDraw(doc, THEME.border);
   doc.setLineWidth(0.4);
   doc.line(left, dividerY, right, dividerY);
-  return dividerY + 5;
+  return dividerY + SPACE.section;
 }
 
+/**
+ * Draws signature lines below `contentBottom` and returns the block's bottom.
+ * Moves to a new page when the block (plus `reserveBelow`) does not fit.
+ */
 function addSignatureBlock(
   doc: jsPDF,
-  y: number,
+  contentBottom: number,
   labels: string[],
-  options: { bottomMargin?: number; fontSize?: number } = {},
-): void {
+  options: { reserveBelow?: number; fontSize?: number } = {},
+): number {
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
-  const margin = PAGE_MARGIN + 4;
+  const margin = PAGE_MARGIN + SPACE.card;
   const available = pageWidth - margin * 2;
   const gap = 8;
   const count = labels.length;
   const columnWidth = (available - gap * (count - 1)) / count;
-  const blockHeight = 18;
-  const safeBottom = pageHeight - (options.bottomMargin ?? 20);
+  const fontSize = options.fontSize ?? 7;
 
-  if (y + blockHeight > safeBottom) {
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(fontSize);
+  const labelLines = labels.map(
+    (label) => doc.splitTextToSize(label, columnWidth) as string[],
+  );
+  const maxLines = Math.max(...labelLines.map((lines) => lines.length));
+  const labelOffset = 4;
+  const labelHeight = labelOffset + (maxLines - 1) * lineHeight(fontSize);
+
+  let lineY = contentBottom + SPACE.signature;
+  const required = labelHeight + (options.reserveBelow ?? 0);
+  if (lineY + required > pageHeight - BOTTOM_RESERVE) {
     doc.addPage();
-    y = 28;
+    addTopStripe(doc);
+    lineY = CONTINUATION_TOP + SPACE.signature;
   }
 
-  labels.forEach((label, index) => {
+  labelLines.forEach((lines, index) => {
     const x = margin + index * (columnWidth + gap);
-    const center = x + columnWidth / 2;
     setDraw(doc, THEME.muted);
     doc.setLineWidth(0.35);
-    doc.line(x, y + 7, x + columnWidth, y + 7);
+    doc.line(x, lineY, x + columnWidth, lineY);
     doc.setFont("helvetica", "normal");
-    doc.setFontSize(options.fontSize ?? 7);
+    doc.setFontSize(fontSize);
     setText(doc, THEME.slate);
-    const lines = doc.splitTextToSize(label, columnWidth);
-    doc.text(lines, center, y + 11, { align: "center" });
+    doc.text(lines, x + columnWidth / 2, lineY + labelOffset, {
+      align: "center",
+    });
   });
+
+  return lineY + labelHeight;
 }
 
 function addSectionCard(
@@ -298,18 +399,15 @@ export async function generateLedgerPDF(
   const contentWidth = pageWidth - PAGE_MARGIN * 2;
 
   addTopStripe(doc);
-  let y = addOrganizationHeader(doc, logo, {
+  const cardY = addOrganizationHeader(doc, logo, {
     title: asText(data.title, "GENERAL LEDGER").toUpperCase(),
     reference: `Report No: ${asText(data.report_no)}`,
     dateLine: `${asText(data.date_from)} to ${asText(data.date_to)}`,
     subtitle: "Financial Accounting Department | Registered Charity",
   });
 
-  // Filters and account context use a two-column layout with independent widths.
-  const cardY = y;
-  const cardH = 27;
-  addSectionCard(doc, left, cardY, contentWidth, cardH);
-
+  // Filters and account context use a two-column layout; the card grows when
+  // long account or fund names wrap.
   const half = contentWidth / 2;
   const accountText = data.account
     ? `${data.account.account_code} - ${data.account.account_name} (${String(data.account.account_type).toUpperCase()})`
@@ -318,27 +416,39 @@ export async function generateLedgerPDF(
     ? `${data.fund.fund_name} (${String(data.fund.fund_type).toUpperCase()}${data.fund.is_restricted ? " - Restricted" : " - General"})`
     : "All Funds (General & Restricted)";
 
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7);
+  const filterWidth = half - SPACE.card * 2;
+  const accountLines = doc.splitTextToSize(
+    `Account: ${accountText}`,
+    filterWidth,
+  ) as string[];
+  const fundLines = doc.splitTextToSize(
+    `Fund: ${fundText}`,
+    filterWidth,
+  ) as string[];
+
+  const cardTitleY = cardY + SPACE.card + capHeight(7.5);
+  const accountY = cardTitleY + SPACE.row;
+  const fundY =
+    accountY + (accountLines.length - 1) * lineHeight(7) + SPACE.row;
+  const cardH =
+    fundY + (fundLines.length - 1) * lineHeight(7) + SPACE.card - cardY;
+  addSectionCard(doc, left, cardY, contentWidth, cardH);
+
   doc.setFont("helvetica", "bold");
   doc.setFontSize(7.5);
   setText(doc, THEME.plum);
-  doc.text("ACCOUNT / FILTER SPECIFICATIONS", left + 4, cardY + 6);
+  doc.text("ACCOUNT / FILTER SPECIFICATIONS", left + SPACE.card, cardTitleY);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(7);
   setText(doc, THEME.slate);
-  doc.text(
-    doc.splitTextToSize(`Account: ${accountText}`, half - 10),
-    left + 4,
-    cardY + 12,
-  );
-  doc.text(
-    doc.splitTextToSize(`Fund: ${fundText}`, half - 10),
-    left + 4,
-    cardY + 19,
-  );
+  doc.text(accountLines, left + SPACE.card, accountY);
+  doc.text(fundLines, left + SPACE.card, fundY);
 
-  const metricX = left + half + 3;
-  const metricWidth = half - 8;
+  const metricX = left + half + SPACE.card;
+  const metricWidth = half - SPACE.card * 2;
   const metrics = [
     ["Opening", formatPKR(data.opening_balance)],
     ["Period Debit", formatPKR(data.total_debit)],
@@ -349,7 +459,7 @@ export async function generateLedgerPDF(
     const column = index % 2;
     const row = Math.floor(index / 2);
     const x = metricX + column * (metricWidth / 2);
-    const baseline = cardY + 11 + row * 9;
+    const baseline = row === 0 ? accountY : fundY;
     doc.setFont("helvetica", "bold");
     doc.setFontSize(7);
     setText(doc, index === 3 ? THEME.gold : THEME.plum);
@@ -359,17 +469,26 @@ export async function generateLedgerPDF(
     doc.text(value, x + 20, baseline, { maxWidth: metricWidth / 2 - 23 });
   });
 
-  const tableStartY = cardY + cardH + 5;
-  const tableRows = (data.entries ?? []).map((entry) => [
-    asText(entry.transaction_date),
-    asText(entry.voucher_no),
-    asText(entry.voucher_type).toUpperCase(),
-    asText(entry.description),
-    asText(entry.fund_name),
-    Number(entry.debit) > 0 ? money(entry.debit) : "-",
-    Number(entry.credit) > 0 ? money(entry.credit) : "-",
-    money(entry.balance_after),
-  ]);
+  const tableStartY = cardY + cardH + SPACE.section;
+  const tableRows = (data.entries ?? []).map((entry) => {
+    const accountLabel = entry.account_code
+      ? `${entry.account_code} ${entry.account_name}`
+      : asText(entry.account_name, "");
+    const descText =
+      !data.account && accountLabel
+        ? `[${accountLabel}] ${asText(entry.description)}`
+        : asText(entry.description);
+    return [
+      asText(entry.transaction_date),
+      asText(entry.voucher_no),
+      asText(entry.voucher_type).toUpperCase(),
+      descText,
+      asText(entry.fund_name),
+      Number(entry.debit) > 0 ? money(entry.debit) : "-",
+      Number(entry.credit) > 0 ? money(entry.credit) : "-",
+      money(entry.balance_after),
+    ];
+  });
 
   autoTable(doc, {
     head: [
@@ -387,7 +506,12 @@ export async function generateLedgerPDF(
     body: tableRows,
     startY: tableStartY,
     theme: "striped",
-    margin: { left, right: PAGE_MARGIN, top: 12, bottom: FOOTER_HEIGHT + 5 },
+    margin: {
+      left,
+      right: PAGE_MARGIN,
+      top: CONTINUATION_TOP,
+      bottom: BOTTOM_RESERVE,
+    },
     showHead: "everyPage",
     styles: {
       font: "helvetica",
@@ -425,38 +549,41 @@ export async function generateLedgerPDF(
   const lastTableY =
     (doc as jsPDF & { lastAutoTable?: { finalY: number } }).lastAutoTable
       ?.finalY ?? tableStartY;
-  let summaryY = lastTableY + 7;
+  const summaryH = 12;
+  let summaryY = lastTableY + SPACE.section;
 
-  if (summaryY + 14 > pageHeight - FOOTER_HEIGHT - 5) {
+  if (summaryY + summaryH > pageHeight - BOTTOM_RESERVE) {
     doc.addPage();
-    summaryY = 24;
+    addTopStripe(doc);
+    summaryY = CONTINUATION_TOP;
   }
+  const summaryTextY = summaryY + (summaryH + capHeight(7.5)) / 2;
 
-  addSectionCard(doc, left, summaryY, contentWidth, 12);
+  addSectionCard(doc, left, summaryY, contentWidth, summaryH);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(7.5);
   setText(doc, THEME.plum);
-  doc.text("LEDGER TOTALS", left + 4, summaryY + 7.5);
+  doc.text("LEDGER TOTALS", left + SPACE.card, summaryTextY);
   doc.setFont("helvetica", "normal");
   setText(doc, THEME.slate);
-  doc.text(`Debits: ${formatPKR(data.total_debit)}`, left + 43, summaryY + 7.5);
+  doc.text(`Debits: ${formatPKR(data.total_debit)}`, left + 43, summaryTextY);
   doc.text(
     `Credits: ${formatPKR(data.total_credit)}`,
     left + 105,
-    summaryY + 7.5,
+    summaryTextY,
   );
   doc.setFont("helvetica", "bold");
   setText(doc, THEME.gold);
   doc.text(
     `Closing: ${formatPKR(data.closing_balance)}`,
-    right - 4,
-    summaryY + 7.5,
+    right - SPACE.card,
+    summaryTextY,
     {
       align: "right",
     },
   );
 
-  addSignatureBlock(doc, summaryY + 19, [
+  addSignatureBlock(doc, summaryY + summaryH, [
     `Prepared By\n${generatedByName || "Finance Officer"}`,
     "Verified / Internal Auditor\nAccounts Department",
     "Authorized Signatory\nExecutive Committee / Trustee",
@@ -477,13 +604,11 @@ export async function generateDonationReceiptPDF(
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a5" });
   const logo = await getLogoBase64();
   const pageWidth = doc.internal.pageSize.getWidth();
-  const pageHeight = doc.internal.pageSize.getHeight();
-  const left = 12;
-  const right = pageWidth - 12;
-  const contentWidth = pageWidth - 24;
+  const left = PAGE_MARGIN;
+  const contentWidth = pageWidth - PAGE_MARGIN * 2;
 
-  addTopStripe(doc, 6);
-  const headerBottom = addOrganizationHeader(doc, logo, {
+  addTopStripe(doc);
+  const tableY = addOrganizationHeader(doc, logo, {
     title: "DONATION RECEIPT",
     reference: `Receipt: ${asText(donation.receipt_no)}`,
     dateLine: `Date: ${asText(donation.donation_date)}`,
@@ -522,12 +647,16 @@ export async function generateDonationReceiptPDF(
     ],
   ];
 
-  const tableY = headerBottom + 5;
   autoTable(doc, {
     body: details.map(([label, value]) => [label, value]),
     startY: tableY,
     theme: "plain",
-    margin: { left, right: 12, bottom: 25 },
+    margin: {
+      left,
+      right: PAGE_MARGIN,
+      top: CONTINUATION_TOP,
+      bottom: BOTTOM_RESERVE,
+    },
     styles: {
       font: "helvetica",
       fontSize: 7.4,
@@ -558,26 +687,24 @@ export async function generateDonationReceiptPDF(
         hook.cell.styles.fontSize = 9;
       }
     },
+    didDrawPage: (data) => {
+      if (data.pageNumber > 1) addTopStripe(doc);
+    },
   });
 
   const detailsBottom =
     (doc as jsPDF & { lastAutoTable?: { finalY: number } }).lastAutoTable
       ?.finalY ?? tableY;
-  let signatureY = detailsBottom + 12;
 
-  if (signatureY + 25 > pageHeight - 12) {
-    doc.addPage();
-    signatureY = 25;
-  }
-
-  addSignatureBlock(
+  const noticeGap = SPACE.section;
+  const signatureBottom = addSignatureBlock(
     doc,
-    signatureY,
+    detailsBottom,
     ["Received By", "Authorized Finance Seal / Signature"],
-    { fontSize: 6.8 },
+    { fontSize: 6.8, reserveBelow: noticeGap },
   );
 
-  const noticeY = Math.min(signatureY + 28, pageHeight - 17);
+  const noticeY = signatureBottom + noticeGap;
   doc.setFont("helvetica", "italic");
   doc.setFontSize(6.2);
   setText(doc, THEME.muted);
@@ -601,9 +728,7 @@ export async function generateVoucherPDF(
   const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
   const logo = await getLogoBase64();
   const pageWidth = doc.internal.pageSize.getWidth();
-  const pageHeight = doc.internal.pageSize.getHeight();
   const left = PAGE_MARGIN;
-  const right = pageWidth - PAGE_MARGIN;
   const contentWidth = pageWidth - PAGE_MARGIN * 2;
 
   const voucherType =
@@ -616,7 +741,7 @@ export async function generateVoucherPDF(
           : "JOURNAL VOUCHER (JV)";
 
   addTopStripe(doc);
-  let y = addOrganizationHeader(doc, logo, {
+  const metadataY = addOrganizationHeader(doc, logo, {
     title: voucherType,
     reference: `Voucher No: ${asText(voucher.voucher_no)}`,
     dateLine: `Date: ${asText(voucher.transaction_date)}`,
@@ -624,13 +749,10 @@ export async function generateVoucherPDF(
   });
 
   // Metadata is arranged in separate columns to prevent long text from colliding.
-  const metadataY = y;
-  const metadataH = 25;
-  addSectionCard(doc, left, metadataY, contentWidth, metadataH);
-  const col1 = left + 4;
+  const col1 = left + SPACE.card;
   const col2 = left + contentWidth * 0.37;
   const col3 = left + contentWidth * 0.68;
-  const colWidth1 = contentWidth * 0.32;
+  const colWidth1 = contentWidth * 0.33;
   const colWidth2 = contentWidth * 0.27;
   const colWidth3 = contentWidth * 0.28;
 
@@ -669,23 +791,47 @@ export async function generateVoucherPDF(
     },
   ];
 
-  metadata.forEach((group) => {
-    group.rows.forEach(([label, value], index) => {
-      const baseline = metadataY + 9 + index * 9;
+  // Label column is wide enough for the longest label; each row is as tall as
+  // its longest wrapped value, so rows never overlap.
+  const labelWidth = 24;
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7);
+  const metadataCells = metadata.map((group) =>
+    group.rows.map(([label, value]) => ({
+      label,
+      lines: doc.splitTextToSize(value, group.width - labelWidth) as string[],
+    })),
+  );
+  const rowBaselines: number[] = [];
+  let nextBaseline = metadataY + SPACE.card + capHeight(7);
+  let metadataBottom = metadataY;
+  for (let row = 0; row < 2; row += 1) {
+    const lineCount = Math.max(
+      ...metadataCells.map((cells) => cells[row].lines.length),
+    );
+    const lastBaseline = nextBaseline + (lineCount - 1) * lineHeight(7);
+    rowBaselines.push(nextBaseline);
+    metadataBottom = lastBaseline + SPACE.card;
+    nextBaseline = lastBaseline + SPACE.row;
+  }
+  addSectionCard(
+    doc,
+    left,
+    metadataY,
+    contentWidth,
+    metadataBottom - metadataY,
+  );
+
+  metadataCells.forEach((cells, groupIndex) => {
+    const { x } = metadata[groupIndex];
+    cells.forEach(({ label, lines }, row) => {
       doc.setFont("helvetica", "bold");
       doc.setFontSize(7);
       setText(doc, THEME.plum);
-      doc.text(`${label}:`, group.x, baseline);
+      doc.text(`${label}:`, x, rowBaselines[row]);
       doc.setFont("helvetica", "normal");
       setText(doc, label === "Total debit" ? THEME.gold : THEME.slate);
-      doc.text(
-        doc.splitTextToSize(value, group.width - 20),
-        group.x + 20,
-        baseline,
-        {
-          maxWidth: group.width - 20,
-        },
-      );
+      doc.text(lines, x + labelWidth, rowBaselines[row]);
     });
   });
 
@@ -710,7 +856,7 @@ export async function generateVoucherPDF(
     ];
   });
 
-  const tableY = metadataY + metadataH + 5;
+  const tableY = metadataBottom + SPACE.section;
   autoTable(doc, {
     head: [
       [
@@ -726,12 +872,17 @@ export async function generateVoucherPDF(
     body: voucherRows,
     startY: tableY,
     theme: "striped",
-    margin: { left, right: PAGE_MARGIN, top: 12, bottom: FOOTER_HEIGHT + 5 },
+    margin: {
+      left,
+      right: PAGE_MARGIN,
+      top: CONTINUATION_TOP,
+      bottom: BOTTOM_RESERVE,
+    },
     showHead: "everyPage",
     styles: {
       font: "helvetica",
       fontSize: 7.2,
-      cellPadding: 2.2,
+      cellPadding: 2,
       overflow: "linebreak",
       valign: "middle",
       textColor: THEME.ink,
@@ -762,14 +913,8 @@ export async function generateVoucherPDF(
   const tableBottom =
     (doc as jsPDF & { lastAutoTable?: { finalY: number } }).lastAutoTable
       ?.finalY ?? tableY;
-  let signatureY = tableBottom + 14;
 
-  if (signatureY + 20 > pageHeight - FOOTER_HEIGHT - 4) {
-    doc.addPage();
-    signatureY = 25;
-  }
-
-  addSignatureBlock(doc, signatureY, [
+  addSignatureBlock(doc, tableBottom, [
     "Prepared By",
     "Verified / Accountant",
     "Approved & Posted By",

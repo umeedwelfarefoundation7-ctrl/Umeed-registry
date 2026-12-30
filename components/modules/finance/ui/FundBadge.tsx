@@ -9,7 +9,7 @@ interface FundBadgeProps {
   size?: "sm" | "md";
 }
 
-export default function FundBadge({
+const FundBadge = React.memo(function FundBadge({
   fundName,
   fundType,
   isRestricted = false,
@@ -33,5 +33,7 @@ export default function FundBadge({
       <span>{fundName || (isRestricted ? "Restricted Fund" : "General Fund")}</span>
     </span>
   );
-}
+});
+
+export default FundBadge;
 
