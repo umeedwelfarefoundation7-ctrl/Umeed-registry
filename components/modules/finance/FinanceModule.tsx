@@ -123,9 +123,11 @@ export default function FinanceModule() {
     setActiveTab("ledger");
   }, []);
 
-  const isAdmin = ["super_admin", "admin", "manager"].includes((user?.role || "").toLowerCase());
+  const role = (user?.role || "").toLowerCase();
+  const isSuperAdmin = role === "super_admin";
+  const canAccessFinance = isSuperAdmin || role === "accountant";
 
-  if (!authLoading && (!user || user.status === "suspended")) {
+  if (!authLoading && (!user || user.status === "suspended" || !canAccessFinance)) {
     return (
       <div className="neu-card p-8 text-center space-y-2">
         <ShieldAlert size={30} className="mx-auto text-rose-500" />
@@ -133,7 +135,7 @@ export default function FinanceModule() {
           Finance Access Restricted
         </h3>
         <p className="text-xs text-slate-500">
-          Please sign in with an active authorized account to access Umeed Finance.
+          Finance &amp; Accounting is strictly restricted to Super Administrator and Accountant accounts.
         </p>
       </div>
     );
@@ -143,7 +145,7 @@ export default function FinanceModule() {
     <div className="space-y-6 animate-in fade-in duration-300">
       {/* ─── Finance Navigation Tabs Bar ─── */}
       <div className="neu-card p-2 flex flex-wrap items-center gap-1.5 overflow-x-auto">
-        {TABS.filter((t) => !t.adminOnly || isAdmin).map((tab) => {
+        {TABS.filter((t) => !t.adminOnly || isSuperAdmin).map((tab) => {
           const isActive = activeTab === tab.id;
           return (
             <button

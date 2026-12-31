@@ -66,7 +66,8 @@ export default function ChartOfAccountsModule() {
       // Calculate account balances in a single O(N) pass
       const totalsMap = new Map<number, { d: number; c: number }>();
       lines.forEach((l: any) => {
-        if (l.finance_vouchers?.status !== "posted") return;
+        const st = l.finance_vouchers?.status;
+        if (st !== "posted" && st !== "reversed") return;
         const cur = totalsMap.get(l.account_id) || { d: 0, c: 0 };
         cur.d += Number(l.debit || 0);
         cur.c += Number(l.credit || 0);

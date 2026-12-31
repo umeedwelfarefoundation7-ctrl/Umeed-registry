@@ -141,7 +141,7 @@ export default function GeneralLedgerModule({
     if (!ledgerData) return;
     setGeneratingPdf(true);
     try {
-      const { doc } = await generateLedgerPDF(ledgerData, user?.name || "Finance Officer");
+      const { doc, blob } = await generateLedgerPDF(ledgerData, user?.name || "Finance Officer");
 
       // Save immutable snapshot to ledger_prints table
       const saveRes = await saveLedgerReportPrint(
@@ -151,7 +151,7 @@ export default function GeneralLedgerModule({
       );
 
       // Open printable preview in browser
-      openPDFInNewTab(doc);
+      openPDFInNewTab(doc, blob);
 
       if (saveRes.success) {
         addToast(

@@ -4,8 +4,8 @@ import { Modal, btnCls, btnSecondary, inputCls, useToast } from "@/components/ui
 import { ChartOfAccount, FinanceVoucher, LedgerReportData } from "@/types/finance";
 import {
   getChartOfAccounts,
+  getAccountBalances,
   createVoucherWithLines,
-  getNextVoucherNo,
   calculateGeneralLedger,
   formatPKR,
 } from "@/lib/financeService";
@@ -59,12 +59,20 @@ export default function BankManagementModule({
   const loadData = async () => {
     setLoading(true);
     try {
-      const accs = await getChartOfAccounts();
-      setAccounts(accs);
+      const [accs, balances] = await Promise.all([
+        getChartOfAccounts(),
+        getAccountBalances(),
+      ]);
+      const balMap = new Map(balances.map((b) => [b.account_id, Number(b.balance || 0)]));
+      const hydrated = accs.map((a) => ({
+        ...a,
+        balance: balMap.get(a.id) ?? 0,
+      }));
+      setAccounts(hydrated);
       const bank =
-        accs.find((a) => a.account_code === "1003") ||
-        accs.find((a) => a.account_code.startsWith("1003")) ||
-        accs.find((a) => a.account_code === "1001");
+        hydrated.find((a) => a.account_code === "1003") ||
+        hydrated.find((a) => a.account_code.startsWith("1003")) ||
+        hydrated.find((a) => a.account_code === "1001");
       if (bank) {
         setSelectedBankId((prev) => prev || bank.id);
       }
@@ -129,17 +137,16 @@ export default function BankManagementModule({
 
     setSubmitting(true);
     try {
-      const voucherNo = await getNextVoucherNo("contra");
       const res = await createVoucherWithLines(
         {
-          voucher_no: voucherNo,
+          voucher_no: "",
           voucher_type: "contra",
           source_module: "bank_transfer",
-          source_record_id: referenceNo.trim() || voucherNo,
+          source_record_id: referenceNo.trim() || null,
           transaction_date: txDate,
           description: description.trim() || `Transfer: ${fromAcc.account_name} → ${toAcc.account_name}`,
           payment_method: "bank_transfer",
-          reference_no: referenceNo.trim() || voucherNo,
+          reference_no: referenceNo.trim() || null,
           status: "posted",
           created_by: user?.id || null,
           approved_by: user?.id || null,

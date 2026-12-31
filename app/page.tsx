@@ -10,6 +10,7 @@ import {
   BulkUploadModal,
 } from "@/components/ui";
 import { useNav } from "@/context/providers";
+import { useAuth } from "@/context/auth";
 import {
   PatientRecord,
   TreatmentRecord,
@@ -59,8 +60,18 @@ const SETTINGS_VIEWS = [
 
 export default function AppHome() {
   const { activeView, setActiveView, selectedPatientId, setSelectedPatientId } = useNav();
+  const { user } = useAuth();
   const { addToast } = useToast();
   const queryClient = useQueryClient();
+
+  const isAccountant = (user?.role || "").toLowerCase() === "accountant";
+
+  // Lock finance-only accountant role exclusively to the Finance module
+  useEffect(() => {
+    if (isAccountant && activeView !== "finance") {
+      setActiveView("finance");
+    }
+  }, [isAccountant, activeView, setActiveView]);
 
   // Connection & Initial State (verified once on mount)
   const [isLiveDb, setIsLiveDb] = useState(isSupabaseConfigured);
@@ -377,6 +388,10 @@ export default function AppHome() {
       )}
 
       {/* 1. DASHBOARD */}
+      {isAccountant ? (
+        <FinanceModule />
+      ) : (
+        <>
       {activeView === "dashboard" && (
         <DashboardModule
           patients={patients}
@@ -491,6 +506,8 @@ export default function AppHome() {
           setHistory={setHistory}
           isLiveDb={isLiveDb}
         />
+      )}
+        </>
       )}
 
       {/* Bulk Upload Modal for 0-patients empty state */}

@@ -67,11 +67,11 @@ export default function SavedReportsModule() {
       // Render strictly from immutable saved snapshot (no storage bucket required)
       if (report.report_snapshot) {
         const snapshotData = report.report_snapshot as LedgerReportData;
-        const { doc } = await generateLedgerPDF(
+        const { doc, blob } = await generateLedgerPDF(
           snapshotData,
           report.generated_by_user?.full_name || "Finance Custodian"
         );
-        openPDFInNewTab(doc);
+        openPDFInNewTab(doc, blob);
         addToast("success", "Snapshot Rendered", `Generated PDF strictly from immutable snapshot #${report.report_no}.`);
       } else {
         addToast("error", "Snapshot Missing", "No archived snapshot available for this report.");
@@ -85,7 +85,7 @@ export default function SavedReportsModule() {
     try {
       if (report.report_snapshot) {
         const snapshotData = report.report_snapshot as LedgerReportData;
-        const { doc } = await generateLedgerPDF(
+        const { doc, blob } = await generateLedgerPDF(
           snapshotData,
           report.generated_by_user?.full_name || "Finance Custodian"
         );

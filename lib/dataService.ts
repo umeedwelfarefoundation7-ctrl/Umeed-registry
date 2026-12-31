@@ -24,7 +24,7 @@ export interface DbUserRecord {
   id: string;
   email: string;
   full_name: string;
-  role: "super_admin" | "admin" | "manager" | "clinician";
+  role: "super_admin" | "admin" | "manager" | "clinician" | "accountant" | "data_operator";
   status: "active" | "inactive" | "suspended" | "pending";
   password_hash?: string;
   phone?: string;

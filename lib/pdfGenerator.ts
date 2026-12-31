@@ -372,10 +372,11 @@ export function downloadPDF(doc: jsPDF, fileName: string): void {
   doc.save(safeName);
 }
 
-export function openPDFInNewTab(doc: jsPDF): void {
+export function openPDFInNewTab(doc: jsPDF, existingBlob?: Blob): void {
   if (typeof window === "undefined") return;
 
-  const blobUrl = URL.createObjectURL(doc.output("blob"));
+  // Reuse an already-generated Blob on large (100+ page) PDFs to avoid double serialization
+  const blobUrl = URL.createObjectURL(existingBlob ?? doc.output("blob"));
   window.open(blobUrl, "_blank");
 
   // Revoke after the browser has had time to load the document.
@@ -390,7 +391,7 @@ export async function generateLedgerPDF(
   data: LedgerReportData,
   generatedByName = "Finance Officer",
 ): Promise<{ doc: jsPDF; blob: Blob }> {
-  const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+  const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4", compress: true });
   const logo = await getLogoBase64();
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -513,6 +514,7 @@ export async function generateLedgerPDF(
       bottom: BOTTOM_RESERVE,
     },
     showHead: "everyPage",
+    rowPageBreak: "avoid",
     styles: {
       font: "helvetica",
       fontSize: 7,
@@ -725,7 +727,7 @@ export async function generateDonationReceiptPDF(
 export async function generateVoucherPDF(
   voucher: FinanceVoucher,
 ): Promise<{ doc: jsPDF; blob: Blob }> {
-  const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+  const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4", compress: true });
   const logo = await getLogoBase64();
   const pageWidth = doc.internal.pageSize.getWidth();
   const left = PAGE_MARGIN;
@@ -879,6 +881,7 @@ export async function generateVoucherPDF(
       bottom: BOTTOM_RESERVE,
     },
     showHead: "everyPage",
+    rowPageBreak: "avoid",
     styles: {
       font: "helvetica",
       fontSize: 7.2,

@@ -53,29 +53,42 @@ interface RoleDef {
 
 const ROLES: RoleDef[] = [
   {
-    id: "super_admin",
-    name: "super_admin",
-    displayName: "Super Administrator",
-    usersCount: 2,
-    description: "Unrestricted access across all registry tables, security settings, and system governance.",
-    permissions: [
-      { category: "Patient Records", actions: ["Create", "Read", "Update", "Delete", "Sensitive Health Data"] },
-      { category: "Treatments & Factor", actions: ["Administer Injections", "Edit Dosing", "Delete Records"] },
-      { category: "Data Ingestion & Export", actions: ["Batch Import CSV/XLSX", "Bulk Export", "Raw Dump"] },
-      { category: "Security & Governance", actions: ["Audit Logs", "Brute-force Management", "Role Assignment", "Key Rotation"] },
-    ],
-  },
-  {
     id: "admin",
     name: "admin",
     displayName: "Registry Administrator",
     usersCount: 5,
-    description: "Manage users, patient registrations, treatment catalogs, and data export reports.",
+    description: "Manage users, patient registrations, treatment catalogs, and data export reports. No Finance access.",
     permissions: [
-      { category: "Patient Records", actions: ["Create", "Read", "Update", "Delete"] },
+      { category: "Patient Records", actions: ["Create", "Read", "Update"] },
       { category: "Treatments & Factor", actions: ["Administer Injections", "Edit Dosing"] },
       { category: "Data Ingestion & Export", actions: ["Batch Import CSV/XLSX", "Bulk Export"] },
       { category: "Security & Governance", actions: ["Audit Logs", "View Roles"] },
+    ],
+  },
+  {
+    id: "accountant",
+    name: "accountant",
+    displayName: "Finance Accountant",
+    usersCount: 0,
+    description: "Dedicated Finance-only access. Manages donations, bills, vouchers, ledgers, and reports (no Delete, no Patients access).",
+    permissions: [
+      { category: "Donations & Receipts", actions: ["Create", "Read", "Update"] },
+      { category: "Bills & Petty Cash", actions: ["Create", "Read", "Update", "Pay Bills"] },
+      { category: "Vouchers & Ledgers", actions: ["Create", "Post", "Reverse", "View Ledgers"] },
+      { category: "Reports & Archives", actions: ["Trial Balance", "Income Statement", "Zakat Report", "Save Prints"] },
+    ],
+  },
+  {
+    id: "data_operator",
+    name: "data_operator",
+    displayName: "Data Entry Operator",
+    usersCount: 0,
+    description: "Patient registration and routine treatment data entry only. No Delete, no Finance, no Security access.",
+    permissions: [
+      { category: "Patient Records", actions: ["Create", "Read", "Update"] },
+      { category: "Treatments & Factor", actions: ["Record Injections", "View History"] },
+      { category: "Data Ingestion & Export", actions: ["Single Patient Summary"] },
+      { category: "Security & Governance", actions: ["Self Profile"] },
     ],
   },
   {
@@ -83,7 +96,7 @@ const ROLES: RoleDef[] = [
     name: "manager",
     displayName: "HTC Clinic Manager",
     usersCount: 8,
-    description: "Oversee hemophilia treatment center operations, patient flow, and monthly reporting.",
+    description: "Oversee hemophilia treatment center operations, patient flow, and monthly reporting. No Finance access.",
     permissions: [
       { category: "Patient Records", actions: ["Create", "Read", "Update"] },
       { category: "Treatments & Factor", actions: ["Administer Injections", "View Dosing"] },
@@ -96,7 +109,7 @@ const ROLES: RoleDef[] = [
     name: "clinician",
     displayName: "Staff Clinician / Nurse",
     usersCount: 19,
-    description: "Frontline clinical records entry, injection administration, and emergency treatment logging.",
+    description: "Frontline clinical records entry, injection administration, and emergency treatment logging. No Finance access.",
     permissions: [
       { category: "Patient Records", actions: ["Create", "Read"] },
       { category: "Treatments & Factor", actions: ["Administer Injections", "View History"] },
@@ -504,8 +517,9 @@ export default function RolesModule({ isLiveDb = true }: { isLiveDb?: boolean })
                   onChange={(e) => setNewRole(e.target.value as any)}
                   className={inputCls}
                 >
-                  <option value="super_admin">Super Administrator — Full Governance &amp; Security</option>
-                  <option value="admin">Administrator — Clinical &amp; User Registry Access</option>
+                  <option value="admin">Administrator — Clinical &amp; User Registry (No Finance)</option>
+                  <option value="accountant">Accountant — Finance &amp; Ledgers Only (CRU, No Delete)</option>
+                  <option value="data_operator">Data Operator — Patient &amp; Treatment Entry (No Finance)</option>
                   <option value="manager">HTC Clinic Manager — Operational &amp; Factor Monitoring</option>
                   <option value="clinician">Staff Clinician / Nurse — Clinical Record &amp; Infusions</option>
                 </select>
@@ -702,8 +716,9 @@ export default function RolesModule({ isLiveDb = true }: { isLiveDb?: boolean })
               className="rounded-xl neu-inset px-3 py-1.5 text-xs text-[#3A0F34] dark:text-[#f6f1f7] focus:outline-none"
             >
               <option value="all">All Roles ({users.length})</option>
-              <option value="super_admin">Super Admins</option>
               <option value="admin">Administrators</option>
+              <option value="accountant">Accountants (Finance Only)</option>
+              <option value="data_operator">Data Operators</option>
               <option value="manager">HTC Managers</option>
               <option value="clinician">Staff Clinicians</option>
             </select>
@@ -793,6 +808,12 @@ export default function RolesModule({ isLiveDb = true }: { isLiveDb?: boolean })
 
                     {/* Actions */}
                     <td className="px-3 text-right">
+                      {u.role === "super_admin" ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 px-2 py-1 rounded-lg neu-inset">
+                          <Lock size={11} />
+                          Protected
+                        </span>
+                      ) : (
                       <div className="flex items-center justify-end gap-1.5">
                         {/* Change/Reset Password Button */}
                         <button
@@ -832,6 +853,7 @@ export default function RolesModule({ isLiveDb = true }: { isLiveDb?: boolean })
                           <Trash2 size={13} />
                         </button>
                       </div>
+                      )}
                     </td>
                   </tr>
                 );

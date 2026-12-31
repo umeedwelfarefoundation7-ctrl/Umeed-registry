@@ -41,7 +41,7 @@ const DEFAULT_SETTINGS: FinanceSettingsState = {
 export default function FinanceSettingsModule() {
   const { user } = useAuth();
   const { addToast } = useToast();
-  const isAdmin = ["super_admin", "admin", "manager"].includes((user?.role || "").toLowerCase());
+  const isAdmin = (user?.role || "").toLowerCase() === "super_admin";
 
   const [funds, setFunds] = useState<FinanceFund[]>([]);
   const [accounts, setAccounts] = useState<ChartOfAccount[]>([]);

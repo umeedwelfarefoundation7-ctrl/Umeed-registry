@@ -218,7 +218,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   const { currentFont } = useTypography();
   const { activeView, setActiveView } = useNav();
   const { addToast } = useToast();
-  const { user, signOut } = useAuth();
+  const { user, signOut, isPasswordRecovery, clearPasswordRecovery } = useAuth();
 
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -228,7 +228,12 @@ export default function Shell({ children }: { children: React.ReactNode }) {
     ? { name: user.name, email: user.email, role: user.role }
     : null;
 
-  console.log(sessionUser);
+  const userRole = (user?.role || "").toLowerCase();
+  const isSuperAdmin = userRole === "super_admin";
+  const isAccountant = userRole === "accountant";
+  const visibleNav = isAccountant
+    ? PRIMARY_NAV.filter((item) => item.id === "finance")
+    : PRIMARY_NAV.filter((item) => item.id !== "finance" || isSuperAdmin);
   const isItemActive = useCallback(
     (item: NavItem) =>
       item.matches ? item.matches.includes(activeView) : activeView === item.id,
@@ -267,7 +272,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
 
             {/* Logo + wordmark */}
             <button
-              onClick={() => handleNav("dashboard")}
+              onClick={() => handleNav(isAccountant ? "finance" : "dashboard")}
               className="flex items-center gap-2.5 group focus-visible:outline-none"
             >
               <div className="w-10 h-10 rounded-xl neu-inset bg-gradient-to-br from-[#EAAA00] to-[#b88500] flex items-center justify-center shadow-sm p-1 overflow-hidden group-hover:scale-105 transition-transform duration-200">
@@ -299,13 +304,15 @@ export default function Shell({ children }: { children: React.ReactNode }) {
 
           {/* Actions */}
           <div className="flex items-center gap-2 sm:gap-2.5">
-            {/* Settings shortcut */}
-            <HeaderIconButton
-              onClick={() => handleNav("settings")}
-              title="Settings & Tools"
-            >
-              <Settings2 size={16} />
-            </HeaderIconButton>
+            {/* Settings shortcut (hidden from finance-only accountant) */}
+            {!isAccountant && (
+              <HeaderIconButton
+                onClick={() => handleNav("settings")}
+                title="Settings & Tools"
+              >
+                <Settings2 size={16} />
+              </HeaderIconButton>
+            )}
 
             {/* Typography */}
             <button
@@ -456,7 +463,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
           aria-label="Primary navigation"
           className="mx-auto max-w-7xl mt-2.5 hidden lg:flex items-center gap-2 overflow-x-auto py-1 scrollbar-none"
         >
-          {PRIMARY_NAV.map((item) => (
+          {visibleNav.map((item) => (
             <NavTabButton
               key={item.id}
               item={item}
@@ -476,7 +483,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
           <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-1 mb-2">
             Navigation
           </p>
-          {PRIMARY_NAV.map((item) => (
+          {visibleNav.map((item) => (
             <MobileNavRow
               key={item.id}
               item={item}
@@ -524,10 +531,13 @@ export default function Shell({ children }: { children: React.ReactNode }) {
         </div>
       </footer>
 
-      {/* Change Password Modal */}
+      {/* Change Password Modal (also auto-opens from email PASSWORD_RECOVERY link) */}
       <ChangePasswordModal
-        isOpen={showChangePwModal}
-        onClose={() => setShowChangePwModal(false)}
+        isOpen={showChangePwModal || isPasswordRecovery}
+        onClose={() => {
+          setShowChangePwModal(false);
+          clearPasswordRecovery();
+        }}
       />
     </div>
   );

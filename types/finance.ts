@@ -38,6 +38,7 @@ export interface ChartOfAccount {
   parent_id: number | null;
   description: string | null;
   is_system: boolean;
+  is_header?: boolean;
   is_active: boolean;
   created_at: string;
   // Hierarchical helper
@@ -106,6 +107,8 @@ export interface FinanceVoucher {
   payment_method: PaymentMethod | null;
   reference_no: string | null;
   status: VoucherStatus;
+  is_locked?: boolean;
+  reversal_reason?: string | null;
   created_by: string | null;
   approved_by: string | null;
   posted_by: string | null;

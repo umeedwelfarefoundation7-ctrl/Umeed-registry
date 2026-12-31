@@ -69,7 +69,10 @@ export default function FundManagementModule({ onOpenFundLedger }: FundManagemen
         getChartOfAccounts(),
       ]);
 
-      const postedLines = lines.filter((l: any) => l.finance_vouchers?.status === "posted");
+      const postedLines = lines.filter((l: any) => {
+        const st = l.finance_vouchers?.status;
+        return st === "posted" || st === "reversed";
+      });
       const accMap = new Map(accounts.map((a) => [a.id, a]));
       const fundTotals = new Map<number, { rec: number; uti: number }>();
 

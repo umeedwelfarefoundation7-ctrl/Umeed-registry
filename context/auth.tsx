@@ -55,6 +55,8 @@ export interface AuthContextType {
   deleteUserAccount: (
     email: string,
   ) => Promise<{ success: boolean; error?: string }>;
+  isPasswordRecovery: boolean;
+  clearPasswordRecovery: () => void;
   isAuthenticated: boolean;
 }
 
@@ -139,6 +141,8 @@ const AuthContext = createContext<AuthContextType>({
   resetUserPassword: async () => ({ success: false }),
   updateUserStatus: async () => ({ success: false }),
   deleteUserAccount: async () => ({ success: false }),
+  isPasswordRecovery: false,
+  clearPasswordRecovery: () => {},
   isAuthenticated: false,
 });
 
@@ -213,6 +217,11 @@ export function saveStoredAuthorizedUsers(users: any[]) {
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [session, setSession] = useState<Session | null>(null);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
+
+  const clearPasswordRecovery = useCallback(() => {
+    setIsPasswordRecovery(false);
+  }, []);
   const [loading, setLoading] = useState(true);
 
   // Restore authenticated session on mount
@@ -275,8 +284,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (cancelled) return;
         if (event === "SIGNED_OUT") {
           clearStoredSession();
+          setIsPasswordRecovery(false);
           setUser(null);
           setSession(null);
+        } else if (event === "PASSWORD_RECOVERY" && sess) {
+          setSession(sess);
+          const mapped = mapSupabaseUser(sess.user);
+          setUser(mapped);
+          persistSession(mapped);
+          setIsPasswordRecovery(true);
         } else if (sess) {
           setSession(sess);
           const mapped = mapSupabaseUser(sess.user);
@@ -709,6 +725,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         resetUserPassword,
         updateUserStatus,
         deleteUserAccount,
+        isPasswordRecovery,
+        clearPasswordRecovery,
         isAuthenticated: !!user,
       }}
     >

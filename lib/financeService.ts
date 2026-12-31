@@ -657,6 +657,12 @@ export async function createDonor(
   invalidateFinanceCache(["donors"]);
   return { success: true, data: newDonor };
 }
+// ─── Active Ledger Status Helper ─────────────────────────────────────────────
+// Include BOTH 'posted' and 'reversed' vouchers so reversal entries net to 0.00
+export function isActiveLedgerStatus(status?: string | null): boolean {
+  return status === "posted" || status === "reversed";
+}
+
 // ─── 4. VOUCHERS & DOUBLE ENTRY LEDGER ────────────────────────────────────────
 export async function getVouchers(options?: { forceRefresh?: boolean }): Promise<FinanceVoucher[]> {
   return fetchWithDeduplication<FinanceVoucher[]>(
@@ -776,151 +782,78 @@ export async function createVoucherWithLines(
     voucherNo = await getNextVoucherNo(voucher.voucher_type);
   }
 
-  // 2. Try Supabase
+  // 2. Atomic RPC on Supabase (single transaction; satisfies deferred balance trigger)
   if (isSupabaseConfigured) {
     try {
-      const vPayload: Record<string, any> = {
-        voucher_no: voucherNo,
+      const rpcVoucher: Record<string, any> = {
+        voucher_no: voucher.voucher_no?.trim() || "",
         voucher_type: voucher.voucher_type,
         source_module: voucher.source_module || "manual",
+        source_record_id: voucher.source_record_id || null,
         transaction_date: voucher.transaction_date || new Date().toISOString().slice(0, 10),
         description: voucher.description || null,
+        payment_method: voucher.payment_method || null,
+        reference_no: voucher.reference_no || null,
         status: voucher.status || "draft",
+        created_by: sanitizeUuid(voucher.created_by),
+        approved_by: sanitizeUuid(voucher.approved_by),
+        posted_by: sanitizeUuid(voucher.posted_by),
+        approved_at: voucher.approved_at || null,
+        posted_at: voucher.posted_at || null,
+        reversed_voucher_id: voucher.reversed_voucher_id || null,
       };
 
-      if (voucher.source_record_id) vPayload.source_record_id = voucher.source_record_id;
-      if (voucher.payment_method) vPayload.payment_method = voucher.payment_method;
-      if (voucher.reference_no) vPayload.reference_no = voucher.reference_no;
+      const rpcLines = lines.map((l, idx) => ({
+        account_id: Number(l.account_id),
+        fund_id: l.fund_id || null,
+        line_no: idx + 1,
+        description: l.description || voucher.description || "",
+        debit: Number(l.debit || 0),
+        credit: Number(l.credit || 0),
+      }));
 
-      const cUuid = sanitizeUuid(voucher.created_by);
-      if (cUuid) vPayload.created_by = cUuid;
+      const { data: rpcData, error: rpcErr } = await supabase.rpc("create_finance_voucher", {
+        p_voucher: rpcVoucher,
+        p_lines: rpcLines,
+      });
 
-      const aUuid = sanitizeUuid(voucher.approved_by);
-      if (aUuid) vPayload.approved_by = aUuid;
-
-      const pUuid = sanitizeUuid(voucher.posted_by);
-      if (pUuid) vPayload.posted_by = pUuid;
-
-      if (voucher.approved_at) vPayload.approved_at = voucher.approved_at;
-      if (voucher.posted_at) vPayload.posted_at = voucher.posted_at;
-      if (voucher.reversed_voucher_id) vPayload.reversed_voucher_id = voucher.reversed_voucher_id;
-
-      let vData: any = null;
-      let vError: any = null;
-
-      // Resilient insert with auto-pruning of schema columns missing from PostgREST cache
-      for (let attempt = 0; attempt < 5; attempt++) {
-        const res = await supabase
-          .from("finance_vouchers")
-          .insert(vPayload)
-          .select()
-          .single();
-
-        vData = res.data;
-        vError = res.error;
-
-        if (!vError) break;
-
-        // Missing column in PostgREST cache error (e.g. posted_by, reference_no, approved_by, etc.)
-        const colMatch = vError.message?.match(/Could not find the '([^']+)' column of 'finance_vouchers'/i);
-        if (colMatch && colMatch[1] && colMatch[1] in vPayload) {
-          console.warn(`Stripping unknown column '${colMatch[1]}' from finance_vouchers insert.`);
-          delete vPayload[colMatch[1]];
-          continue;
-        }
-
-        // Foreign key constraint violation on public.users
-        if (vError.code === "23503" || vError.message?.toLowerCase().includes("foreign key") || vError.message?.includes("fkey")) {
-          vPayload.created_by = null;
-          vPayload.approved_by = null;
-          vPayload.posted_by = null;
-          continue;
-        }
-
-        break;
+      if (rpcErr) {
+        return { success: false, error: rpcErr.message };
       }
-
-      if (vError) {
-        console.warn("Supabase voucher insert encountered issue, proceeding with resilient local storage fallback:", vError.message);
-      } else if (vData) {
-        // Insert Lines with robust account_id & fund_id foreign key validation & auto-healing
-        let dbAccounts = await supabase.from("chart_of_accounts").select("id, account_code");
-        if (!dbAccounts.data || dbAccounts.data.length === 0) {
-          await getChartOfAccounts({ forceRefresh: true });
-          dbAccounts = await supabase.from("chart_of_accounts").select("id, account_code");
-        }
-
-        const validAccIds = new Set((dbAccounts.data || []).map((a: any) => a.id));
-        const codeToIdMap = new Map((dbAccounts.data || []).map((a: any) => [a.account_code, a.id]));
-
-        const localAccounts = getLS<ChartOfAccount[]>(LS_COA_KEY, DEFAULT_COA as ChartOfAccount[]);
-        const localIdToCode = new Map(localAccounts.map((a) => [a.id, a.account_code]));
-
-        const { data: dbFunds } = await supabase.from("finance_funds").select("id");
-        const validFundIds = new Set((dbFunds || []).map((f: any) => f.id));
-
-        const linePayloads = lines.map((l, idx) => {
-          let resolvedAccId = l.account_id;
-          if (!validAccIds.has(resolvedAccId)) {
-            const accCode = localIdToCode.get(l.account_id);
-            if (accCode && codeToIdMap.has(accCode)) {
-              resolvedAccId = codeToIdMap.get(accCode)!;
-            } else if (codeToIdMap.has("1001")) {
-              resolvedAccId = codeToIdMap.get("1001")!;
-            }
-          }
-
-          let resolvedFundId = l.fund_id || null;
-          if (resolvedFundId && !validFundIds.has(resolvedFundId)) {
-            resolvedFundId = null;
-          }
-
-          return {
-            voucher_id: vData.id,
-            account_id: resolvedAccId,
-            fund_id: resolvedFundId,
-            line_no: idx + 1,
-            description: l.description || vData.description,
-            debit: Number(l.debit || 0),
-            credit: Number(l.credit || 0),
-          };
-        });
-
-        let { data: linesData, error: linesError } = await supabase
-          .from("finance_voucher_lines")
-          .insert(linePayloads)
-          .select();
-
-        if (linesError && (linesError.message?.includes("fund_id") || linesError.code === "23503")) {
-          console.warn("Retrying voucher lines without fund_id due to foreign key:", linesError.message);
-          const safePayloads = linePayloads.map((l) => ({ ...l, fund_id: null }));
-          const retryRes = await supabase.from("finance_voucher_lines").insert(safePayloads).select();
-          linesData = retryRes.data;
-          linesError = retryRes.error;
-        }
-
-        if (linesError) {
-          console.warn("Voucher lines insert error, rolling back voucher:", linesError.message);
-          await supabase.from("finance_vouchers").delete().eq("id", vData.id);
-        } else {
-          const completeVoucher: FinanceVoucher = {
-            ...vData,
-            voucher_no: voucherNo,
-            lines: linesData,
-            total_debit: totalDebit,
-            total_credit: totalCredit,
-          };
-
-          // Update LS cache
-          const curV = getLS<FinanceVoucher[]>(LS_VOUCHERS_KEY, []);
-          setLS(LS_VOUCHERS_KEY, [completeVoucher, ...curV]);
-          invalidateFinanceCache(["vouchers", "lines"]);
-
-          return { success: true, data: completeVoucher };
-        }
+      if (rpcData && !rpcData.success) {
+        return { success: false, error: rpcData.error || "Failed to create voucher." };
+      }
+      if (rpcData?.success) {
+        invalidateFinanceCache(["vouchers", "lines"]);
+        const completeVoucher: FinanceVoucher = {
+          id: rpcData.voucher_id,
+          voucher_no: rpcData.voucher_no,
+          voucher_type: voucher.voucher_type,
+          source_module: voucher.source_module || "manual",
+          source_record_id: voucher.source_record_id || null,
+          transaction_date: rpcVoucher.transaction_date,
+          description: rpcVoucher.description,
+          payment_method: rpcVoucher.payment_method,
+          reference_no: rpcVoucher.reference_no,
+          status: rpcVoucher.status,
+          created_by: rpcVoucher.created_by,
+          approved_by: rpcVoucher.approved_by,
+          posted_by: rpcVoucher.posted_by,
+          approved_at: rpcVoucher.approved_at,
+          posted_at: rpcVoucher.posted_at,
+          reversed_voucher_id: rpcVoucher.reversed_voucher_id,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          lines: rpcLines.map((l) => ({ ...l, voucher_id: rpcData.voucher_id })),
+          total_debit: totalDebit,
+          total_credit: totalCredit,
+        };
+        const curV = getLS<FinanceVoucher[]>(LS_VOUCHERS_KEY, []);
+        setLS(LS_VOUCHERS_KEY, [completeVoucher, ...curV]);
+        return { success: true, data: completeVoucher };
       }
     } catch (err: any) {
-      console.warn("Supabase voucher transaction error, using local fallback:", err);
+      return { success: false, error: err?.message || "Supabase voucher transaction error." };
     }
   }
 
@@ -1244,7 +1177,54 @@ export async function createDonation(
     }
   }
 
-  // 2. Select Debit Account (explicit receiving_account_id or Cash 1001 vs Bank 1003)
+  // 2. Atomic RPC on Supabase (single transaction: voucher + double-entry lines + donation)
+  if (isSupabaseConfigured && !isTableMissing("finance_donations")) {
+    const { data: rpcData, error: rpcErr } = await supabase.rpc("record_donation_with_voucher", {
+      p_donor_id: donorId,
+      p_fund_id: payload.fund_id,
+      p_donation_type: payload.donation_type,
+      p_amount: payload.amount,
+      p_payment_method: payload.payment_method,
+      p_donation_date: payload.donation_date || new Date().toISOString().slice(0, 10),
+      p_receiving_account_id: payload.receiving_account_id || null,
+      p_project_name: payload.project_name || null,
+      p_reference_no: payload.reference_no || null,
+      p_notes: payload.notes || null,
+      p_user_id: sanitizeUuid(payload.created_by),
+    });
+
+    if (rpcErr) {
+      return { success: false, error: rpcErr.message };
+    }
+    if (rpcData && !rpcData.success) {
+      return { success: false, error: rpcData.error || "Failed to record donation." };
+    }
+    if (rpcData?.success) {
+      invalidateFinanceCache(["donations", "vouchers", "lines", "funds"]);
+      const fullDonation: FinanceDonation = {
+        id: rpcData.donation_id,
+        receipt_no: rpcData.receipt_no,
+        donor_id: donorId,
+        fund_id: payload.fund_id,
+        donation_type: payload.donation_type,
+        amount: payload.amount,
+        currency: "PKR",
+        payment_method: payload.payment_method,
+        donation_date: payload.donation_date || new Date().toISOString().slice(0, 10),
+        project_name: payload.project_name || null,
+        reference_no: payload.reference_no || null,
+        notes: payload.notes || null,
+        voucher_id: rpcData.voucher_id,
+        status: "received",
+        created_by: sanitizeUuid(payload.created_by),
+        created_at: new Date().toISOString(),
+        fund: targetFund,
+      };
+      return { success: true, data: fullDonation };
+    }
+  }
+
+  // Fallback Local Storage (offline / unconfigured)
   const debitAccCode = payload.payment_method === "cash" ? "1001" : "1003";
   const debitAcc =
     (payload.receiving_account_id
@@ -1415,9 +1395,9 @@ export async function getPettyCashMetrics(): Promise<{
     return { balance: 0, totalCashIn: 0, totalExpenses: 0, custodianAccounts: [] };
   }
 
-  // Filter posted lines for 1002
+  // Filter active ledger lines for 1002
   const postedPettyLines = lines.filter(
-    (l) => l.account_id === pettyAcc.id && (l as any).finance_vouchers?.status === "posted"
+    (l) => l.account_id === pettyAcc.id && isActiveLedgerStatus((l as any).finance_vouchers?.status)
   );
 
   const totalCashIn = postedPettyLines.reduce((acc, l) => acc + Number(l.debit || 0), 0);
@@ -1515,6 +1495,52 @@ export async function recordPettyCashExpense(
 
   if (!pettyAcc) return { success: false, error: "Petty Cash account (1002) not found." };
   if (!expenseAcc) return { success: false, error: "Selected expense account not found." };
+
+  // 1. Atomic RPC on Supabase (single transaction: PV + double-entry lines)
+  if (isSupabaseConfigured && !isTableMissing("finance_vouchers")) {
+    const { data: rpcData, error: rpcErr } = await supabase.rpc("record_petty_cash_expense", {
+      p_expense_account_id: expenseAccountId,
+      p_fund_id: fundId || null,
+      p_amount: amount,
+      p_description: description || `${expenseAcc.account_name} paid via Petty Cash`,
+      p_reference_no: referenceNo?.trim() || null,
+      p_transaction_date: transactionDate || new Date().toISOString().slice(0, 10),
+      p_user_id: sanitizeUuid(userId),
+    });
+
+    if (rpcErr) {
+      return { success: false, error: rpcErr.message };
+    }
+    if (rpcData && !rpcData.success) {
+      return { success: false, error: rpcData.error || "Failed to record petty cash expense." };
+    }
+    if (rpcData?.success) {
+      invalidateFinanceCache(["vouchers", "lines"]);
+      return {
+        success: true,
+        data: {
+          id: rpcData.voucher_id,
+          voucher_no: rpcData.voucher_no,
+          voucher_type: "payment",
+          source_module: "petty_cash",
+          source_record_id: referenceNo || rpcData.voucher_no,
+          transaction_date: transactionDate || new Date().toISOString().slice(0, 10),
+          description: `Petty Cash Expense: ${description}`,
+          payment_method: "cash",
+          reference_no: referenceNo || rpcData.voucher_no,
+          status: "posted",
+          created_by: sanitizeUuid(userId),
+          approved_by: sanitizeUuid(userId),
+          posted_by: sanitizeUuid(userId),
+          approved_at: new Date().toISOString(),
+          posted_at: new Date().toISOString(),
+          reversed_voucher_id: null,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      };
+    }
+  }
 
   const voucherNo = await getNextVoucherNo("payment");
 
@@ -1632,6 +1658,59 @@ export async function createBill(
 
   if (!apAcc) return { success: false, error: "Accounts Payable (2001) not found in Chart of Accounts." };
   if (!expenseAcc) return { success: false, error: "Selected expense account not found." };
+
+  // 1. Atomic RPC on Supabase (single transaction: JV + bill)
+  if (isSupabaseConfigured && !isTableMissing("finance_bills")) {
+    const { data: rpcData, error: rpcErr } = await supabase.rpc("create_bill_with_voucher", {
+      p_vendor_name: payload.vendor_name,
+      p_expense_account_id: payload.expense_account_id,
+      p_total_amount: payload.total_amount,
+      p_fund_id: payload.fund_id || null,
+      p_vendor_phone: payload.vendor_phone || null,
+      p_bill_category: payload.bill_category || "General Expense",
+      p_description: payload.description || null,
+      p_bill_date: payload.bill_date || new Date().toISOString().slice(0, 10),
+      p_due_date: payload.due_date || null,
+      p_reference_no: payload.reference_no || null,
+      p_attachment_path: payload.attachment_path || null,
+      p_user_id: sanitizeUuid(payload.created_by),
+    });
+
+    if (rpcErr) {
+      return { success: false, error: rpcErr.message };
+    }
+    if (rpcData && !rpcData.success) {
+      return { success: false, error: rpcData.error || "Failed to create bill." };
+    }
+    if (rpcData?.success) {
+      invalidateFinanceCache(["bills", "vouchers", "lines"]);
+      const fullBill: FinanceBill = {
+        id: rpcData.bill_id,
+        bill_no: rpcData.bill_no,
+        vendor_name: payload.vendor_name,
+        vendor_phone: payload.vendor_phone || null,
+        expense_account_id: payload.expense_account_id,
+        fund_id: payload.fund_id || null,
+        bill_category: payload.bill_category || "General Expense",
+        description: payload.description || null,
+        bill_date: payload.bill_date || new Date().toISOString().slice(0, 10),
+        due_date: payload.due_date || null,
+        total_amount: payload.total_amount,
+        paid_amount: 0,
+        currency: "PKR",
+        status: "approved",
+        attachment_path: payload.attachment_path || null,
+        voucher_id: rpcData.voucher_id,
+        created_by: sanitizeUuid(payload.created_by),
+        approved_by: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        expense_account: expenseAcc,
+        payments: [],
+      };
+      return { success: true, data: fullBill };
+    }
+  }
 
   const billNo = await getNextBillNo();
   const voucherNo = await getNextVoucherNo("journal");
@@ -1809,6 +1888,31 @@ export async function payBill(
     return { success: false, error: "Accounts Payable or Cash/Bank account missing in Chart of Accounts." };
   }
 
+  // 1. Atomic RPC on Supabase (single transaction: PV + bill payment + trigger sync)
+  if (isSupabaseConfigured && !isTableMissing("finance_bill_payments")) {
+    const { data: rpcData, error: rpcErr } = await supabase.rpc("pay_bill_with_voucher", {
+      p_bill_id: billId,
+      p_payment_amount: paymentAmount,
+      p_payment_method: paymentMethod,
+      p_payment_date: paymentDate || new Date().toISOString().slice(0, 10),
+      p_payment_account_id: paymentAccountId || null,
+      p_reference_no: referenceNo?.trim() || null,
+      p_notes: notes?.trim() || null,
+      p_user_id: sanitizeUuid(userId),
+    });
+
+    if (rpcErr) {
+      return { success: false, error: rpcErr.message };
+    }
+    if (rpcData && !rpcData.success) {
+      return { success: false, error: rpcData.error || "Failed to record bill payment." };
+    }
+    if (rpcData?.success) {
+      invalidateFinanceCache(["bills", "vouchers", "lines"]);
+      return { success: true };
+    }
+  }
+
   const voucherNo = await getNextVoucherNo("payment");
 
   // 1. Payment Voucher: Debit Accounts Payable, Credit Cash/Bank
@@ -1942,19 +2046,131 @@ export async function payBill(
   return { success: true };
 }
 
-// ─── 8. GENERAL LEDGER CALCULATIONS ───────────────────────────────────────────
+// ─── 8. ACCOUNT BALANCES & GENERAL LEDGER (Server-Side Optimized) ────────────
+export async function getAccountBalances(asOfDate?: string): Promise<
+  {
+    account_id: number;
+    account_code: string;
+    account_name: string;
+    account_type: string;
+    parent_id: number | null;
+    is_header: boolean;
+    total_debit: number;
+    total_credit: number;
+    balance: number;
+  }[]
+> {
+  if (isSupabaseConfigured) {
+    try {
+      const { data, error } = await supabase.rpc("get_account_balances", {
+        p_as_of: asOfDate || new Date().toISOString().slice(0, 10),
+      });
+      if (!error && Array.isArray(data)) {
+        return data.map((row: any) => ({
+          ...row,
+          total_debit: Number(row.total_debit || 0),
+          total_credit: Number(row.total_credit || 0),
+          balance: Number(row.balance || 0),
+        }));
+      }
+    } catch {
+      // fallback below
+    }
+  }
+
+  const [accounts, lines] = await Promise.all([getChartOfAccounts(), getVoucherLines()]);
+  const targetDate = asOfDate || new Date().toISOString().slice(0, 10);
+  const totals = new Map<number, { d: number; c: number }>();
+
+  lines.forEach((l: any) => {
+    const st = l.finance_vouchers?.status;
+    const txDate = l.finance_vouchers?.transaction_date || l.created_at?.slice(0, 10);
+    if (!isActiveLedgerStatus(st) || (txDate && txDate > targetDate)) return;
+    const cur = totals.get(l.account_id) || { d: 0, c: 0 };
+    cur.d += Number(l.debit || 0);
+    cur.c += Number(l.credit || 0);
+    totals.set(l.account_id, cur);
+  });
+
+  return accounts.map((a) => {
+    const { d, c } = totals.get(a.id) || { d: 0, c: 0 };
+    const isDebitNormal = a.account_type === "asset" || a.account_type === "expense";
+    return {
+      account_id: a.id,
+      account_code: a.account_code,
+      account_name: a.account_name,
+      account_type: a.account_type,
+      parent_id: a.parent_id,
+      is_header: Boolean(a.is_header),
+      total_debit: d,
+      total_credit: c,
+      balance: isDebitNormal ? d - c : c - d,
+    };
+  });
+}
+
 export async function calculateGeneralLedger(
   accountId: number | null,
   fundId: number | null,
   dateFrom: string,
   dateTo: string
 ): Promise<LedgerReportData> {
-  const accounts = await getChartOfAccounts();
-  const funds = await getFunds();
-  const lines = await getVoucherLines();
-
+  const [accounts, funds] = await Promise.all([getChartOfAccounts(), getFunds()]);
   const targetAccount = accounts.find((a) => a.id === accountId);
   const targetFund = funds.find((f) => f.id === fundId);
+
+  if (isSupabaseConfigured) {
+    try {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc("get_general_ledger", {
+        p_account_id: accountId || null,
+        p_fund_id: fundId || null,
+        p_date_from: dateFrom,
+        p_date_to: dateTo,
+      });
+
+      if (!rpcErr && rpcData) {
+        const entries: LedgerEntry[] = (rpcData.entries || []).map((r: any) => ({
+          line_id: Number(r.line_id || 0),
+          voucher_id: Number(r.voucher_id || 0),
+          voucher_no: r.voucher_no || "",
+          voucher_type: r.voucher_type || "journal",
+          transaction_date: r.transaction_date || "",
+          account_code: r.account_code || "",
+          account_name: r.account_name || "",
+          account_type: r.account_type || "asset",
+          fund_name: r.fund_name || null,
+          description: r.description || "",
+          reference_no: r.reference_no || null,
+          payment_method: r.payment_method || null,
+          debit: Number(r.debit || 0),
+          credit: Number(r.credit || 0),
+          balance_after: Number(r.balance_after || 0),
+        }));
+
+        const reportNo = `LED-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${Math.floor(1000 + Math.random() * 9000)}`;
+        return {
+          title: targetAccount ? `${targetAccount.account_code} - ${targetAccount.account_name} Ledger` : "General Ledger",
+          report_no: reportNo,
+          report_type: "general_ledger",
+          date_from: dateFrom,
+          date_to: dateTo,
+          account: targetAccount,
+          fund: targetFund,
+          opening_balance: Number(rpcData.opening_balance || 0),
+          entries,
+          total_debit: Number(rpcData.total_debit || 0),
+          total_credit: Number(rpcData.total_credit || 0),
+          closing_balance: Number(rpcData.closing_balance || 0),
+          generated_at: new Date().toISOString(),
+          generated_by: "Finance System",
+        };
+      }
+    } catch {
+      // fallback to client aggregation
+    }
+  }
+
+  const lines = await getVoucherLines();
   const accMap = new Map(accounts.map((a) => [a.id, a]));
   const fundMap = new Map(funds.map((f) => [f.id, f]));
 
@@ -1981,10 +2197,10 @@ export async function calculateGeneralLedger(
     ? targetAccount.account_type === "asset" || targetAccount.account_type === "expense"
     : true;
 
-  // Filter posted lines
+  // Filter active ledger lines (posted + reversed so reversals net to 0)
   const postedLines = lines.filter((l: any) => {
     const vStatus = l.finance_vouchers?.status;
-    return vStatus === "posted";
+    return isActiveLedgerStatus(vStatus);
   });
 
   // 1. Calculate Opening Balance (before dateFrom)
@@ -2079,13 +2295,37 @@ export async function calculateTrialBalance(asOfDate: string): Promise<{
   totalCreditBalance: number;
   isBalanced: boolean;
 }> {
+  if (isSupabaseConfigured) {
+    try {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc("get_trial_balance", {
+        p_as_of: asOfDate,
+      });
+      if (!rpcErr && rpcData) {
+        return {
+          items: (rpcData.items || []).map((r: any) => ({
+            ...r,
+            total_debit: Number(r.total_debit || 0),
+            total_credit: Number(r.total_credit || 0),
+            debit_balance: Number(r.debit_balance || 0),
+            credit_balance: Number(r.credit_balance || 0),
+          })),
+          totalDebitBalance: Number(rpcData.total_debit_balance || 0),
+          totalCreditBalance: Number(rpcData.total_credit_balance || 0),
+          isBalanced: Boolean(rpcData.is_balanced),
+        };
+      }
+    } catch {
+      // fallback below
+    }
+  }
+
   const accounts = await getChartOfAccounts();
   const lines = await getVoucherLines();
 
   const posted = lines.filter((l: any) => {
     const vStatus = l.finance_vouchers?.status;
     const txDate = l.finance_vouchers?.transaction_date || l.created_at?.slice(0, 10);
-    return vStatus === "posted" && txDate <= asOfDate;
+    return isActiveLedgerStatus(vStatus) && txDate <= asOfDate;
   });
 
   const accMap = new Map<number, { debit: number; credit: number }>();
@@ -2154,12 +2394,12 @@ export async function getFinanceDashboardMetrics(
     getBills(),
   ]);
 
-  // Posted lines
+  // Active ledger lines (include reversed so reversals net to 0)
   const postedLines = lines.filter((l: any) => {
     const vStatus = l.finance_vouchers?.status;
     const txDate = l.finance_vouchers?.transaction_date || l.created_at?.slice(0, 10);
 
-    if (vStatus !== "posted") return false;
+    if (!isActiveLedgerStatus(vStatus)) return false;
     if (dateFrom && txDate < dateFrom) return false;
     if (dateTo && txDate > dateTo) return false;
     if (filterFundId && l.fund_id !== filterFundId) return false;
@@ -2182,7 +2422,7 @@ export async function getFinanceDashboardMetrics(
 
   // Balances across all time (for cash, bank, funds)
   const allPostedLines = lines.filter(
-    (l: any) => l.finance_vouchers?.status === "posted"
+    (l: any) => isActiveLedgerStatus(l.finance_vouchers?.status)
   );
 
   const getAccountBalance = (code: string) => {
@@ -2255,12 +2495,12 @@ export async function getFinanceDashboardMetrics(
     (v) => v.status === "draft" || v.status === "pending_approval"
   ).length;
 
-  // Monthly Income vs Expense Trend (last 6 months)
+  // Monthly Income vs Expense Trend (last 6 months, anchored to day 1 to avoid JS setMonth overflow)
   const monthMap = new Map<string, { income: number; expense: number }>();
+  const now = new Date();
   for (let i = 5; i >= 0; i--) {
-    const d = new Date();
-    d.setMonth(d.getMonth() - i);
-    const key = d.toISOString().slice(0, 7);
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
     monthMap.set(key, { income: 0, expense: 0 });
   }
 
@@ -2271,8 +2511,8 @@ export async function getFinanceDashboardMetrics(
     if (monthMap.has(mKey)) {
       const cur = monthMap.get(mKey)!;
       const acc = accounts.find((a) => a.id === l.account_id);
-      if (acc?.account_type === "income") cur.income += Number(l.credit || 0);
-      if (acc?.account_type === "expense") cur.expense += Number(l.debit || 0);
+      if (acc?.account_type === "income") cur.income += Number(l.credit || 0) - Number(l.debit || 0);
+      if (acc?.account_type === "expense") cur.expense += Number(l.debit || 0) - Number(l.credit || 0);
     }
   });
 
@@ -2351,7 +2591,11 @@ const VALID_LEDGER_PRINT_TYPES = new Set([
   "income_ledger",
   "expense_ledger",
   "trial_balance",
+  "balance_sheet",
+  "income_statement",
   "donation_report",
+  "zakat_report",
+  "bills_report",
   "custom",
 ]);
 

@@ -122,7 +122,8 @@ export default function FinancialReportsModule() {
       const accMap = new Map(accs.map((a) => [a.id, a]));
       const postedLines = lines.filter((l: any) => {
         const txDate = l.finance_vouchers?.transaction_date || l.created_at?.slice(0, 10);
-        return l.finance_vouchers?.status === "posted" && txDate >= dateFrom && txDate <= dateTo;
+        const st = l.finance_vouchers?.status;
+        return (st === "posted" || st === "reversed") && txDate >= dateFrom && txDate <= dateTo;
       });
 
       const incMap = new Map<number, number>();
@@ -168,10 +169,13 @@ export default function FinancialReportsModule() {
       // Compute Balance Sheet as of date
       const asOfPosted = lines.filter((l: any) => {
         const txDate = l.finance_vouchers?.transaction_date || l.created_at?.slice(0, 10);
-        return l.finance_vouchers?.status === "posted" && txDate <= asOfDate;
+        const st = l.finance_vouchers?.status;
+        return (st === "posted" || st === "reversed") && txDate <= asOfDate;
       });
 
       const bsMap = new Map<number, number>();
+      let cumulativeIncome = 0;
+      let cumulativeExpense = 0;
       asOfPosted.forEach((l: any) => {
         const acc = accMap.get(l.account_id);
         if (!acc) return;
@@ -182,8 +186,14 @@ export default function FinancialReportsModule() {
           bsMap.set(acc.id, cur + (d - c));
         } else if (acc.account_type === "liability" || acc.account_type === "equity") {
           bsMap.set(acc.id, cur + (c - d));
+        } else if (acc.account_type === "income") {
+          cumulativeIncome += c - d;
+        } else if (acc.account_type === "expense") {
+          cumulativeExpense += d - c;
         }
       });
+
+      const cumulativeSurplus = cumulativeIncome - cumulativeExpense;
 
       const astList = accs
         .filter((a) => a.account_type === "asset")
@@ -210,8 +220,8 @@ export default function FinancialReportsModule() {
         equity: eqList,
         totalAssets: totAst,
         totalLiabilities: totLia,
-        totalEquity: totEq + (totInc - totExp),
-        isBalanced: Math.abs(totAst - (totLia + totEq + (totInc - totExp))) < 1.0,
+        totalEquity: totEq + cumulativeSurplus,
+        isBalanced: Math.abs(totAst - (totLia + totEq + cumulativeSurplus)) < 1.0,
       });
 
       // Compute Zakat Utilisation Report
@@ -294,7 +304,7 @@ export default function FinancialReportsModule() {
       };
 
       const { doc, blob } = await generateLedgerPDF(reportData, user?.name || "Auditor");
-      openPDFInNewTab(doc);
+      openPDFInNewTab(doc, blob);
 
       // Save immutable snapshot to archive (no storage bucket required)
       await saveLedgerReportPrint(reportData, null, user?.id || null);
